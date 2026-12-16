@@ -13,6 +13,7 @@ import { formatInTimeZone, format } from 'date-fns-tz';
 import { limparCamposZero } from '../../utils/limpar-campos-zero';
 import { MailService } from '../mail/mail.service';
 import { DANFe } from 'node-sped-pdf';
+import { IbsCbsService } from '../reforma-tributaria/ibscbs.service';
 const EVT_CANCELA = '110111';
 const EVT_CANCELASUBSTITUICAO = '110112';
 
@@ -22,7 +23,8 @@ export class SpedNfeTransmissorService {
     constructor(
         private prisma: PrismaService,
         private mailService: MailService,
-        private readonly manifestoFtpService: ManifestoFtpService
+        private readonly manifestoFtpService: ManifestoFtpService,
+        private readonly ibsCbsService: IbsCbsService
     ) { }
 
     async transmitirNFE(dadosNFE: TransmissaoNfeDto[], cnpj: string) {
@@ -475,23 +477,10 @@ export class SpedNfeTransmissorService {
                             // ✅ 4. IBS E CBS - Usando campos EXATOS do banco
                             // if (dadosproduto.sujeitoIBSCBS || cfop.aplicaIBSCBS) {
 
-                            // Divisão do IBS conforme NT
-                            const anoEmissao = new Date(transmissao.nfe.nfe_dtemis).getFullYear();
-                            let aliquotaIBSUF, aliquotaIBSMun;
-
-                            const aliquotaIBSTotal = Number(dadosproduto.aliquotaIBS || cfop.aliquotaIBS_cfop || 0);
-
-                            if (anoEmissao === 2026) {
-                                aliquotaIBSUF = 0.1; // 0,1% para UF em 2026
-                                aliquotaIBSMun = Math.max(0, aliquotaIBSTotal - aliquotaIBSUF);
-                            } else if (anoEmissao >= 2027 && anoEmissao <= 2028) {
-                                aliquotaIBSUF = 0.5; // 0,05% para UF em 2027-2028
-                                aliquotaIBSMun = Math.max(0, aliquotaIBSTotal - aliquotaIBSUF);
-                            } else {
-                                // Para outros anos, dividir meio a meio
-                                aliquotaIBSUF = 0.1;
-                                aliquotaIBSMun = aliquotaIBSTotal / 2;
-                            }
+                            // Alíquotas IBS/CBS pela data fiscal (dhEmi em Brasília), tabela ibscbs_vigencia.
+                            // Nunca bloqueia: sem tabela, usa as vigências padrão do código (com alerta no log).
+                            const { vigencia: vigIBSCBS } = await this.ibsCbsService.vigencia(transmissao.nfe.nfe_dtemis);
+                            const aliquotaIBSUF = vigIBSCBS.pIBSUF;
 
 
                             // Soma produto + tributos
@@ -504,10 +493,10 @@ export class SpedNfeTransmissorService {
 
                                 vBC: p.nfe_subtotal,
 
-                                // Percentuais reais
-                                pIBSUF: aliquotaIBSUF ?? 0,
-                                pIBSMun: 0,
-                                pCBS: dadosproduto.aliquotaCBS ?? 0,
+                                // Percentuais da vigência
+                                pIBSUF: vigIBSCBS.pIBSUF,
+                                pIBSMun: vigIBSCBS.pIBSMun,
+                                pCBS: vigIBSCBS.pCBS,
                             });
 
 
