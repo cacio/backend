@@ -113,8 +113,10 @@ unset HPW
 > use *Manual Deploy → Deploy latest commit*.
 
 > **Atenção 2:** o `package-lock.json` atual não tem `node-sped-nfe-custom`; o Docker roda `npm install` e resolve
-> pelo package.json. Na `main` está `^1.2.64`: depois que a 1.2.65 for publicada, **qualquer** novo build da
-> `main` antiga já pegaria a 1.2.65 sem o resto da virada. Por isso a publicação (B4) fica imediatamente antes do merge.
+> pelo package.json. Na `main` está `^1.2.64`. Por isso a 1.2.65 foi publicada em 16/12 com a dist-tag **`next`**:
+> o npm escolhe a versão da tag `latest` (1.2.64) quando ela satisfaz o intervalo, então um build da `main` antiga
+> continua pegando a 1.2.64. A `latest` só passa para 1.2.65 **depois** do deploy confirmado (B7.4).
+> (O yarn.lock não é usado no Docker; o yarn 1 ignora dist-tags e pegaria a maior versão.)
 
 ### B1. Antes de tudo (Windows, PowerShell)
 ```powershell
@@ -168,17 +170,13 @@ echo "mysqldump: ${PIPESTATUS[0]} (0 = ok)"; chmod 600 "$ARQ"; ls -lh "$ARQ"   #
    Esperado: 2 vigências (2026: 0.9/0.1/0; 2027–2028: 10.4/0.05/0.05) e 7 regras (2 padrão + 5 de carne em 2027).
 4. Limpar: `rm -f "$CNF"; unset DATABASE_URL DB`
 
-### B4. Publicar a biblioteca 1.2.65 (imediatamente antes do merge)
-Teste offline antes (WSL, tem xmllint): `cd /mnt/d/www/node-sped-nfe && node exemplos/rtc-gred.js schemas/PL_010_V1` → `TUDO OK`.
+### B4. Conferir a biblioteca no npm (publicada em 16/12 como `next`; NÃO publicar de novo)
 ```powershell
-cd D:\www\node-sped-nfe
-git -c core.autocrlf=true switch virada-2027
-git -c core.autocrlf=true status --short     # vazio
-npm publish
-npm view node-sped-nfe-custom@1.2.65 version # 1.2.65
-git -c core.autocrlf=true tag -a v1.2.65 -m "1.2.65: gRed, vItem, vNFTot"
-git -c core.autocrlf=true push origin virada-2027 v1.2.65
+npm dist-tag ls node-sped-nfe-custom          # latest: 1.2.64   next: 1.2.65
+npm view node-sped-nfe-custom@1.2.65 version  # 1.2.65
 ```
+Se `latest` já estiver 1.2.65 antes do merge, pare: a `main` antiga pegaria a 1.2.65 num novo build.
+Volte com `npm dist-tag add node-sped-nfe-custom@1.2.64 latest` e siga.
 
 ### B5. Lock do backend com a 1.2.65 (Windows)
 ```powershell
@@ -219,12 +217,18 @@ git -c core.autocrlf=true push origin main
    `pIBSUF 0.1000`, `pIBSMun 0.0000`, `pCBS 0.9000`, mesmos valores) e **`vNFTot = vNF`** (antes era vNF + IBS + CBS);
    `adfisco_null = 0`. Cada `<det>` tem `<vItem>` = vProd + vOutro + vICMSST (+ vIPI ...).
    Também dá para rodar `node scripts/virada-ibscbs/conferir-autorizadas.js 20 2026-12-17` com a URL de produção (só leitura).
+4. **Só depois** do deploy confirmado e das primeiras notas conferidas, promover a 1.2.65 a `latest`:
+   ```powershell
+   npm dist-tag add node-sped-nfe-custom@1.2.65 latest
+   npm dist-tag ls node-sped-nfe-custom          # latest: 1.2.65   next: 1.2.65
+   ```
 
 ### B8. Rollback
 - **Preferido:** Render → *Deploys* → deploy anterior ao merge → *Rollback*. Volta a imagem antiga inteira
   (código + biblioteca 1.2.64 que estava nela). As tabelas novas podem ficar: o código antigo não as usa.
 - **Se precisar reverter no git:** `git revert -m 1 <hash do merge>` **e** fixar `"node-sped-nfe-custom": "1.2.64"` (exato)
-  no package.json no mesmo commit; sem isso o build pegaria a 1.2.65 com o código antigo.
+  no package.json no mesmo commit; sem isso o build pegaria a 1.2.65 com o código antigo (depois do B7.4, `^1.2.64` já resolve 1.2.65).
+  Se o rollback acontecer antes do B7.4, a `latest` continua 1.2.64 e não há nada a fazer no npm.
 - Banco: nada a desfazer (só tabelas novas). Se quiser removê-las: `DROP TABLE ibscbs_regra_ncm, ibscbs_vigencia;`
   e `DELETE FROM _prisma_migrations WHERE migration_name = '20261216120000_virada_ibscbs';` — só se reverter o código também.
 
