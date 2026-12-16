@@ -3,6 +3,7 @@ import { PrismaService } from 'src/datrabase/PrismaService';
 import { ManifestoFtpService } from '../manifesto-ftp/manifesto-ftp.service';
 import { CreateManifestoDto } from './DTO/manifesto.dto';
 import * as moment from 'moment-timezone';
+import { ehProducao } from '../../utils/ambiente';
 @Injectable()
 export class ManifestoService {
     constructor(
@@ -99,9 +100,16 @@ export class ManifestoService {
     async ListaManifestoCriado(lastPulledVersion: Date, cnpj: string, codrepre: string) {
         const empresa = await this.prisma.empresa.findFirst({
             where: { cnpj },
+            include: { ConfiguracaoNFe: true },
         });
         const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-        const ManifestLegado = await this.manifestoFtpService.buscarManifestosDoSistemaLegado(nomepasta, codrepre);
+        // Trava de homologação: uma cópia do banco não consulta o legado de produção.
+        let ManifestLegado: any[] = [];
+        if (ehProducao(empresa.ConfiguracaoNFe?.tpAmb)) {
+            ManifestLegado = await this.manifestoFtpService.buscarManifestosDoSistemaLegado(nomepasta, codrepre);
+        } else {
+            console.warn('[HOMOLOGACAO] busca de manifestos no sistema legado suprimida (tpAmb != 1)');
+        }
 
         if (ManifestLegado.length > 0) {
             for (const manifesto of ManifestLegado) {

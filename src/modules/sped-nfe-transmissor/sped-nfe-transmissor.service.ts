@@ -14,6 +14,7 @@ import { limparCamposZero } from '../../utils/limpar-campos-zero';
 import { MailService } from '../mail/mail.service';
 import { DANFe } from 'node-sped-pdf';
 import { IbsCbsService } from '../reforma-tributaria/ibscbs.service';
+import { ehProducao } from '../../utils/ambiente';
 const EVT_CANCELA = '110111';
 const EVT_CANCELASUBSTITUICAO = '110112';
 
@@ -109,11 +110,7 @@ export class SpedNfeTransmissorService {
                                 xml: jaExiste.caminho_xml,
                             },
                         ];
-                        const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-                        const resultado = await this.manifestoFtpService.enviarNotaParaSistemaLegado(
-                            nomepasta.toLowerCase(),
-                            notaPayload,
-                            );
+                        const resultado = await this.enviarLegadoSeProducao(empresa, notaPayload);
 
                         const retornoCompleto = {
                             retEnviNFe: {
@@ -199,7 +196,10 @@ export class SpedNfeTransmissorService {
                         verProc: "4.13"
                     });
                     //console.log(chaveManifeto);
-                    NFe.tagRefNFe(chaveManifeto.chave_acesso);
+                    // Trava de homologação: a remessa referenciada é de produção; em homologação não referencia.
+                    if (ehProducao(empresa.ConfiguracaoNFe.tpAmb)) {
+                        NFe.tagRefNFe(chaveManifeto.chave_acesso);
+                    }
 
                     NFe.tagEmit({
                         CNPJ: empresa.cnpj,
@@ -667,7 +667,10 @@ export class SpedNfeTransmissorService {
                                     }
                                 });
 
-                                if (clienteDest?.email) {
+                                if (!ehProducao(empresa.ConfiguracaoNFe.tpAmb)) {
+                                    // Trava de homologação: nunca envia e-mail ao destinatário.
+                                    retEmail.push({ email: '', status: 'não enviado - homologação (tpAmb != 1)' });
+                                } else if (clienteDest?.email) {
                                     await this.HandlerSendMailNFe({
                                         destinatarioEmail: clienteDest.email,
                                         xmlAutorizado: nfeProc, // O XML completo e autorizado
@@ -697,11 +700,7 @@ export class SpedNfeTransmissorService {
                                     xml: nfeProc,
                                 },
                             ];
-                            const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-                            const resultado = await this.manifestoFtpService.enviarNotaParaSistemaLegado(
-                                nomepasta.toLowerCase(),
-                                notaPayload,
-                                );
+                            const resultado = await this.enviarLegadoSeProducao(empresa, notaPayload);
 
                         } else {
                             const infProt = (retornoObj as any)?.retEnviNFe?.protNFe?.infProt;
@@ -872,11 +871,7 @@ export class SpedNfeTransmissorService {
                         xml: String(xmlCancelado),
                     },
                 ];
-                const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-                const resultado = await this.manifestoFtpService.enviarNotaParaSistemaLegado(
-                    nomepasta.toLowerCase(),
-                    notaPayload,
-                    );
+                const resultado = await this.enviarLegadoSeProducao(empresa, notaPayload);
 
                 return {
                     sucesso: true,
@@ -948,11 +943,7 @@ export class SpedNfeTransmissorService {
                     },
                 ];
 
-                const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-                const resultado = await this.manifestoFtpService.enviarNotaParaSistemaLegado(
-                    nomepasta.toLowerCase(),
-                    notaPayload,
-                    );
+                const resultado = await this.enviarLegadoSeProducao(empresa, notaPayload);
 
                 const idevent = idevento.id;
 
@@ -1358,10 +1349,17 @@ export class SpedNfeTransmissorService {
             //console.log(dados);
             const empresa = await this.prisma.empresa.findUnique({
                 where: { id: String(dados.idempre) },
+                include: { ConfiguracaoNFe: true },
             });
 
             if (!empresa) {
                 throw new HttpException(`Empresa não encontrada`, HttpStatus.NOT_FOUND);
+            }
+
+            if (!ehProducao(empresa.ConfiguracaoNFe?.tpAmb)) {
+                // Trava de homologação: nunca envia e-mail ao destinatário.
+                console.warn('[HOMOLOGACAO] reenvio de e-mail suprimido (tpAmb != 1)');
+                return { sucesso: 'homologação: e-mail não enviado' };
             }
 
             const dadosNfe = await this.prisma.nfe_evento.findFirst({
@@ -1501,6 +1499,16 @@ export class SpedNfeTransmissorService {
     const xmlCancelado = xmljs.js2xml(nfeObj, options);
 
     return xmlCancelado;
+  }
+
+  /** Envia ao sistema legado só em produção (tpAmb = 1). Em homologação só registra no log. */
+  private async enviarLegadoSeProducao(empresa: any, notaPayload: NotaFiscalPayload[]): Promise<any> {
+      if (!ehProducao(empresa?.ConfiguracaoNFe?.tpAmb)) {
+          console.warn('[HOMOLOGACAO] envio ao sistema legado suprimido (tpAmb != 1)');
+          return null;
+      }
+      const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
+      return this.manifestoFtpService.enviarNotaParaSistemaLegado(nomepasta.toLowerCase(), notaPayload);
   }
 
   async pegarTresPrimeirosSemEspaco(texto:String): Promise<string> {
