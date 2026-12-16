@@ -566,3 +566,38 @@ enum boletos_impresso_s_n {
   S
   N
 }
+
+/// IBS/CBS (LC 214/2025): alíquotas nominais por período, pela data fiscal (Brasília).
+/// Lida por src/modules/reforma-tributaria (IbsCbsService). Sem linha vigente: usa o padrão do código.
+model ibscbs_vigencia {
+  id         Int       @id @default(autoincrement())
+  inicio     DateTime  @db.Date
+  fim        DateTime? @db.Date
+  pCBS       Decimal   @db.Decimal(7, 4)
+  pIBSUF     Decimal   @db.Decimal(7, 4)
+  pIBSMun    Decimal   @db.Decimal(7, 4)
+  fonte      String?   @db.VarChar(500)
+  ativo      Boolean   @default(true)
+  created_at DateTime? @default(now()) @db.Timestamp(0)
+
+  @@index([inicio])
+}
+
+/// IBS/CBS: CST / cClassTrib / redução por prefixo de NCM e período. Vence o prefixo mais longo;
+/// prefixo '' é a regra padrão. idemp NULL vale para todas as empresas.
+model ibscbs_regra_ncm {
+  id          Int       @id @default(autoincrement())
+  idemp       String?   @db.VarChar(36)
+  ncm_prefixo String    @default("") @db.VarChar(8)
+  inicio      DateTime  @db.Date
+  fim         DateTime? @db.Date
+  cst         String    @db.Char(3)
+  cclasstrib  String    @db.Char(6)
+  pRedIBS     Decimal   @default(0.0000) @db.Decimal(7, 4)
+  pRedCBS     Decimal   @default(0.0000) @db.Decimal(7, 4)
+  ativo       Boolean   @default(true)
+  obs         String?   @db.VarChar(500)
+  created_at  DateTime? @default(now()) @db.Timestamp(0)
+
+  @@index([ncm_prefixo, inicio])
+}
