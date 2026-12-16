@@ -455,11 +455,6 @@ export class SpedNfeTransmissorService {
                                 infAdProd: `PC:${pecas}`
                             });
 
-                            let vIBS = 0;
-                            let vCBS = 0;
-                            let vIS = 0;
-                            const vProd = p.nfe_subtotal ?? 0;
-
                             if (dadosproduto.sujeitoIS || cfop.aplicaIS) {
                                 const valorBC = Number(p.nfe_subtotal || 0);
                                 const aliquotaIS = Number(dadosproduto.aliquotaIS || cfop.aliquotaIS_cfop || 0);
@@ -488,35 +483,15 @@ export class SpedNfeTransmissorService {
                                 vBC: p.nfe_subtotal,
                                 codigoProduto: String(dadosproduto.cprod ?? '').trim(),
                             });
-                            const aliquotaIBSUF = grupoIBSCBS.pIBSUF;
-
-
-                            // Soma produto + tributos
-                            let vItem = (Number(vProd) + Number(vIBS) + Number(vCBS) + Number(vIS)).toFixed(2);
-
 
                             // pRedIBS/pRedCBS (quando houver) geram o grupo gRed na node-sped-nfe-custom 1.2.65+.
+                            // Os valores (vIBSUF, vIBSMun, vCBS) são calculados pela biblioteca sobre vBC.
                             NFe.tagProdIBSCBS(index, grupoIBSCBS as any);
 
-
-
-                            vCBS = Number(((vProd * (Number(dadosproduto.aliquotaIBS) ?? 0)) / 100).toFixed(2));
-                            const vUF = Number(((vProd * (Number(aliquotaIBSUF))) / 100).toFixed(2));
-                            const valorMun = Number(((vProd * (Number(0))) / 100).toFixed(2));
-                            //const vIBS = Number(((vProd * (Number(aliquotaIBSMun))) / 100).toFixed(2));
-                            if (dadosproduto.sujeitoIS || cfop.aplicaIS) {
-                                vIS = ((vProd * (Number(dadosproduto.aliquotaIS) ?? 0)) / 100);
-                            }
-                            // ✅ 5. TOTAL DO ITEM - Campo VB01
-                            const valorTotalItem = Number(p.nfe_subtotal) || 0 +
-                                0 +
-                                0 +
-                                Number(p.nfe_vdesconto) || 0;
-                            vItem = (vProd + vUF + valorMun + vCBS + vIS).toFixed(2);
-                            console.log(vProd,vUF,valorMun,vCBS,vIS);
-                            NFe.tagTotalItem(index, {
-                                vItem: vItem
-                            });
+                            // vItem (VB01-10) NÃO é mais calculado aqui: a biblioteca (1.2.65+) calcula em
+                            // calcTotaisReformaTributaria a partir dos valores do próprio item
+                            // (vProd já contém IBS/CBS/IS; antes somava IBS/CBS de novo e usava a alíquota
+                            // do IBS no vCBS).
 
 
                         } catch (error) {
@@ -554,8 +529,15 @@ export class SpedNfeTransmissorService {
                         vNF: transmissao.nfe.nfe_total_nota.toFixed(2)
                     } as any);
 
-                    // Monta os totais da Reforma Tributária
-                    NFe.calcTotaisReformaTributaria();
+                    // Monta os totais da Reforma Tributária: vItem de cada item e vNFTot = soma dos vItem (W60-10).
+                    const totaisRTC: any = (NFe as any).calcTotaisReformaTributaria();
+                    if (!totaisRTC || typeof (NFe as any).setVNFTot !== 'function') {
+                        console.error('[IBSCBS] ERRO: node-sped-nfe-custom anterior à 1.2.65 (sem gRed/vItem). Conferir a versão instalada.');
+                    } else if (Math.abs(Number(totaisRTC.vNFTot) - Number(totaisRTC.vNF)) > 0.009) {
+                        // Contingência: nunca deixar vNFTot abaixo dos pagamentos (rejeição 866).
+                        console.warn(`[IBSCBS] ALERTA: NF-e ${transmissao.nfe.nfe_codigo} soma dos vItem ${totaisRTC.somaVItem} difere de vNF ${totaisRTC.vNF}; vNFTot = vNF`);
+                        (NFe as any).setVNFTot(totaisRTC.vNF);
+                    }
 
                     NFe.tagTransp({ modFrete: 0 });
 
