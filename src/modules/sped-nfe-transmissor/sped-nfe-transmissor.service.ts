@@ -477,27 +477,26 @@ export class SpedNfeTransmissorService {
                             // ✅ 4. IBS E CBS - Usando campos EXATOS do banco
                             // if (dadosproduto.sujeitoIBSCBS || cfop.aplicaIBSCBS) {
 
-                            // Alíquotas IBS/CBS pela data fiscal (dhEmi em Brasília), tabela ibscbs_vigencia.
-                            // Nunca bloqueia: sem tabela, usa as vigências padrão do código (com alerta no log).
-                            const { vigencia: vigIBSCBS } = await this.ibsCbsService.vigencia(transmissao.nfe.nfe_dtemis);
-                            const aliquotaIBSUF = vigIBSCBS.pIBSUF;
+                            // IBS/CBS pela data fiscal (dhEmi em Brasília):
+                            //  - alíquotas: tabela ibscbs_vigencia;
+                            //  - CST / cClassTrib / redução: tabela ibscbs_regra_ncm (prefixo de NCM mais longo).
+                            // Nunca bloqueia: sem tabela ou sem regra, usa o padrão integral (com alerta no log).
+                            const grupoIBSCBS = await this.ibsCbsService.grupoItem({
+                                dtemis: transmissao.nfe.nfe_dtemis,
+                                ncm: dadosproduto.ncm,
+                                idemp: empresa.id,
+                                vBC: p.nfe_subtotal,
+                                codigoProduto: String(dadosproduto.cprod ?? '').trim(),
+                            });
+                            const aliquotaIBSUF = grupoIBSCBS.pIBSUF;
 
 
                             // Soma produto + tributos
                             let vItem = (Number(vProd) + Number(vIBS) + Number(vCBS) + Number(vIS)).toFixed(2);
 
 
-                            NFe.tagProdIBSCBS(index, {
-                                CST: dadosproduto.CSTIBSCBS,
-                                cClassTrib: dadosproduto.CClassTribIBSCBS,
-
-                                vBC: p.nfe_subtotal,
-
-                                // Percentuais da vigência
-                                pIBSUF: vigIBSCBS.pIBSUF,
-                                pIBSMun: vigIBSCBS.pIBSMun,
-                                pCBS: vigIBSCBS.pCBS,
-                            });
+                            // pRedIBS/pRedCBS (quando houver) geram o grupo gRed na node-sped-nfe-custom 1.2.65+.
+                            NFe.tagProdIBSCBS(index, grupoIBSCBS as any);
 
 
 
