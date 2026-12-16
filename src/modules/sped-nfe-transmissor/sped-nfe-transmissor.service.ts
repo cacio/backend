@@ -283,7 +283,7 @@ export class SpedNfeTransmissorService {
                             const vator = parseFloat(String(transmissao.nfe.nfe_voutros)) / parseFloat(String(transmissao.nfe.nfe_total_produtos));
                             const prod_voutros = parseFloat((vator * valor_qv).toFixed(2));
                             tot_prod_voutros += prod_voutros;
-                            obsitemfator += p.nfe_infadprod;
+                            obsitemfator += p.nfe_infadprod ?? '';
                             const dadosmanifesto = transmissao.manifestos.find((mani) =>
                                 mani.n_manifesto == transmissao.nfe.nfe_manifesto && mani.cod_produto == dadosproduto.cprod
                             );
@@ -592,7 +592,11 @@ export class SpedNfeTransmissorService {
                         msgmanifeto = '';
                     }
 
-                    const adfisc = `${msgmanifeto} ${cfop.dados_ad_fisc} ${obsitemfator}`;
+                    // Sem "null"/"undefined" no infAdFisco quando a natureza ou o item não têm observação.
+                    const adfisc = [msgmanifeto, cfop.dados_ad_fisc, obsitemfator]
+                        .map((t) => String(t ?? '').trim())
+                        .filter((t) => t !== '' && t !== 'null' && t !== 'undefined')
+                        .join(' ');
 
                     if (adfisc.trim()) {
                         NFe.tagInfAdic({
