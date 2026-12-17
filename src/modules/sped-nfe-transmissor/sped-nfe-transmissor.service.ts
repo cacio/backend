@@ -13,6 +13,8 @@ import { formatInTimeZone, format } from 'date-fns-tz';
 import { limparCamposZero } from '../../utils/limpar-campos-zero';
 import { MailService } from '../mail/mail.service';
 import { DANFe } from 'node-sped-pdf';
+import { IbsCbsService } from '../reforma-tributaria/ibscbs.service';
+import { ehProducao } from '../../utils/ambiente';
 const EVT_CANCELA = '110111';
 const EVT_CANCELASUBSTITUICAO = '110112';
 
@@ -22,7 +24,8 @@ export class SpedNfeTransmissorService {
     constructor(
         private prisma: PrismaService,
         private mailService: MailService,
-        private readonly manifestoFtpService: ManifestoFtpService
+        private readonly manifestoFtpService: ManifestoFtpService,
+        private readonly ibsCbsService: IbsCbsService
     ) { }
 
     async transmitirNFE(dadosNFE: TransmissaoNfeDto[], cnpj: string) {
@@ -107,11 +110,7 @@ export class SpedNfeTransmissorService {
                                 xml: jaExiste.caminho_xml,
                             },
                         ];
-                        const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-                        const resultado = await this.manifestoFtpService.enviarNotaParaSistemaLegado(
-                            nomepasta.toLowerCase(),
-                            notaPayload,
-                            );
+                        const resultado = await this.enviarLegadoSeProducao(empresa, notaPayload);
 
                         const retornoCompleto = {
                             retEnviNFe: {
@@ -197,7 +196,10 @@ export class SpedNfeTransmissorService {
                         verProc: "4.13"
                     });
                     //console.log(chaveManifeto);
-                    NFe.tagRefNFe(chaveManifeto.chave_acesso);
+                    // Trava de homologação: a remessa referenciada é de produção; em homologação não referencia.
+                    if (ehProducao(empresa.ConfiguracaoNFe.tpAmb)) {
+                        NFe.tagRefNFe(chaveManifeto.chave_acesso);
+                    }
 
                     NFe.tagEmit({
                         CNPJ: empresa.cnpj,
@@ -281,7 +283,7 @@ export class SpedNfeTransmissorService {
                             const vator = parseFloat(String(transmissao.nfe.nfe_voutros)) / parseFloat(String(transmissao.nfe.nfe_total_produtos));
                             const prod_voutros = parseFloat((vator * valor_qv).toFixed(2));
                             tot_prod_voutros += prod_voutros;
-                            obsitemfator += p.nfe_infadprod;
+                            obsitemfator += p.nfe_infadprod ?? '';
                             const dadosmanifesto = transmissao.manifestos.find((mani) =>
                                 mani.n_manifesto == transmissao.nfe.nfe_manifesto && mani.cod_produto == dadosproduto.cprod
                             );
@@ -453,11 +455,6 @@ export class SpedNfeTransmissorService {
                                 infAdProd: `PC:${pecas}`
                             });
 
-                            let vIBS = 0;
-                            let vCBS = 0;
-                            let vIS = 0;
-                            const vProd = p.nfe_subtotal ?? 0;
-
                             if (dadosproduto.sujeitoIS || cfop.aplicaIS) {
                                 const valorBC = Number(p.nfe_subtotal || 0);
                                 const aliquotaIS = Number(dadosproduto.aliquotaIS || cfop.aliquotaIS_cfop || 0);
@@ -475,60 +472,26 @@ export class SpedNfeTransmissorService {
                             // ✅ 4. IBS E CBS - Usando campos EXATOS do banco
                             // if (dadosproduto.sujeitoIBSCBS || cfop.aplicaIBSCBS) {
 
-                            // Divisão do IBS conforme NT
-                            const anoEmissao = new Date(transmissao.nfe.nfe_dtemis).getFullYear();
-                            let aliquotaIBSUF, aliquotaIBSMun;
-
-                            const aliquotaIBSTotal = Number(dadosproduto.aliquotaIBS || cfop.aliquotaIBS_cfop || 0);
-
-                            if (anoEmissao === 2026) {
-                                aliquotaIBSUF = 0.1; // 0,1% para UF em 2026
-                                aliquotaIBSMun = Math.max(0, aliquotaIBSTotal - aliquotaIBSUF);
-                            } else if (anoEmissao >= 2027 && anoEmissao <= 2028) {
-                                aliquotaIBSUF = 0.5; // 0,05% para UF em 2027-2028
-                                aliquotaIBSMun = Math.max(0, aliquotaIBSTotal - aliquotaIBSUF);
-                            } else {
-                                // Para outros anos, dividir meio a meio
-                                aliquotaIBSUF = 0.1;
-                                aliquotaIBSMun = aliquotaIBSTotal / 2;
-                            }
-
-
-                            // Soma produto + tributos
-                            let vItem = (Number(vProd) + Number(vIBS) + Number(vCBS) + Number(vIS)).toFixed(2);
-
-
-                            NFe.tagProdIBSCBS(index, {
-                                CST: dadosproduto.CSTIBSCBS,
-                                cClassTrib: dadosproduto.CClassTribIBSCBS,
-
+                            // IBS/CBS pela data fiscal (dhEmi em Brasília):
+                            //  - alíquotas: tabela ibscbs_vigencia;
+                            //  - CST / cClassTrib / redução: tabela ibscbs_regra_ncm (prefixo de NCM mais longo).
+                            // Nunca bloqueia: sem tabela ou sem regra, usa o padrão integral (com alerta no log).
+                            const grupoIBSCBS = await this.ibsCbsService.grupoItem({
+                                dtemis: transmissao.nfe.nfe_dtemis,
+                                ncm: dadosproduto.ncm,
+                                idemp: empresa.id,
                                 vBC: p.nfe_subtotal,
-
-                                // Percentuais reais
-                                pIBSUF: aliquotaIBSUF ?? 0,
-                                pIBSMun: 0,
-                                pCBS: dadosproduto.aliquotaCBS ?? 0,
+                                codigoProduto: String(dadosproduto.cprod ?? '').trim(),
                             });
 
+                            // pRedIBS/pRedCBS (quando houver) geram o grupo gRed na node-sped-nfe-custom 1.2.65+.
+                            // Os valores (vIBSUF, vIBSMun, vCBS) são calculados pela biblioteca sobre vBC.
+                            NFe.tagProdIBSCBS(index, grupoIBSCBS as any);
 
-
-                            vCBS = Number(((vProd * (Number(dadosproduto.aliquotaIBS) ?? 0)) / 100).toFixed(2));
-                            const vUF = Number(((vProd * (Number(aliquotaIBSUF))) / 100).toFixed(2));
-                            const valorMun = Number(((vProd * (Number(0))) / 100).toFixed(2));
-                            //const vIBS = Number(((vProd * (Number(aliquotaIBSMun))) / 100).toFixed(2));
-                            if (dadosproduto.sujeitoIS || cfop.aplicaIS) {
-                                vIS = ((vProd * (Number(dadosproduto.aliquotaIS) ?? 0)) / 100);
-                            }
-                            // ✅ 5. TOTAL DO ITEM - Campo VB01
-                            const valorTotalItem = Number(p.nfe_subtotal) || 0 +
-                                0 +
-                                0 +
-                                Number(p.nfe_vdesconto) || 0;
-                            vItem = (vProd + vUF + valorMun + vCBS + vIS).toFixed(2);
-                            console.log(vProd,vUF,valorMun,vCBS,vIS);
-                            NFe.tagTotalItem(index, {
-                                vItem: vItem
-                            });
+                            // vItem (VB01-10) NÃO é mais calculado aqui: a biblioteca (1.2.65+) calcula em
+                            // calcTotaisReformaTributaria a partir dos valores do próprio item
+                            // (vProd já contém IBS/CBS/IS; antes somava IBS/CBS de novo e usava a alíquota
+                            // do IBS no vCBS).
 
 
                         } catch (error) {
@@ -566,8 +529,15 @@ export class SpedNfeTransmissorService {
                         vNF: transmissao.nfe.nfe_total_nota.toFixed(2)
                     } as any);
 
-                    // Monta os totais da Reforma Tributária
-                    NFe.calcTotaisReformaTributaria();
+                    // Monta os totais da Reforma Tributária: vItem de cada item e vNFTot = soma dos vItem (W60-10).
+                    const totaisRTC: any = (NFe as any).calcTotaisReformaTributaria();
+                    if (!totaisRTC || typeof (NFe as any).setVNFTot !== 'function') {
+                        console.error('[IBSCBS] ERRO: node-sped-nfe-custom anterior à 1.2.65 (sem gRed/vItem). Conferir a versão instalada.');
+                    } else if (Math.abs(Number(totaisRTC.vNFTot) - Number(totaisRTC.vNF)) > 0.009) {
+                        // Contingência: nunca deixar vNFTot abaixo dos pagamentos (rejeição 866).
+                        console.warn(`[IBSCBS] ALERTA: NF-e ${transmissao.nfe.nfe_codigo} soma dos vItem ${totaisRTC.somaVItem} difere de vNF ${totaisRTC.vNF}; vNFTot = vNF`);
+                        (NFe as any).setVNFTot(totaisRTC.vNF);
+                    }
 
                     NFe.tagTransp({ modFrete: 0 });
 
@@ -622,7 +592,11 @@ export class SpedNfeTransmissorService {
                         msgmanifeto = '';
                     }
 
-                    const adfisc = `${msgmanifeto} ${cfop.dados_ad_fisc} ${obsitemfator}`;
+                    // Sem "null"/"undefined" no infAdFisco quando a natureza ou o item não têm observação.
+                    const adfisc = [msgmanifeto, cfop.dados_ad_fisc, obsitemfator]
+                        .map((t) => String(t ?? '').trim())
+                        .filter((t) => t !== '' && t !== 'null' && t !== 'undefined')
+                        .join(' ');
 
                     if (adfisc.trim()) {
                         NFe.tagInfAdic({
@@ -678,7 +652,10 @@ export class SpedNfeTransmissorService {
                                     }
                                 });
 
-                                if (clienteDest?.email) {
+                                if (!ehProducao(empresa.ConfiguracaoNFe.tpAmb)) {
+                                    // Trava de homologação: nunca envia e-mail ao destinatário.
+                                    retEmail.push({ email: '', status: 'não enviado - homologação (tpAmb != 1)' });
+                                } else if (clienteDest?.email) {
                                     await this.HandlerSendMailNFe({
                                         destinatarioEmail: clienteDest.email,
                                         xmlAutorizado: nfeProc, // O XML completo e autorizado
@@ -708,11 +685,7 @@ export class SpedNfeTransmissorService {
                                     xml: nfeProc,
                                 },
                             ];
-                            const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-                            const resultado = await this.manifestoFtpService.enviarNotaParaSistemaLegado(
-                                nomepasta.toLowerCase(),
-                                notaPayload,
-                                );
+                            const resultado = await this.enviarLegadoSeProducao(empresa, notaPayload);
 
                         } else {
                             const infProt = (retornoObj as any)?.retEnviNFe?.protNFe?.infProt;
@@ -883,11 +856,7 @@ export class SpedNfeTransmissorService {
                         xml: String(xmlCancelado),
                     },
                 ];
-                const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-                const resultado = await this.manifestoFtpService.enviarNotaParaSistemaLegado(
-                    nomepasta.toLowerCase(),
-                    notaPayload,
-                    );
+                const resultado = await this.enviarLegadoSeProducao(empresa, notaPayload);
 
                 return {
                     sucesso: true,
@@ -959,11 +928,7 @@ export class SpedNfeTransmissorService {
                     },
                 ];
 
-                const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
-                const resultado = await this.manifestoFtpService.enviarNotaParaSistemaLegado(
-                    nomepasta.toLowerCase(),
-                    notaPayload,
-                    );
+                const resultado = await this.enviarLegadoSeProducao(empresa, notaPayload);
 
                 const idevent = idevento.id;
 
@@ -1369,10 +1334,17 @@ export class SpedNfeTransmissorService {
             //console.log(dados);
             const empresa = await this.prisma.empresa.findUnique({
                 where: { id: String(dados.idempre) },
+                include: { ConfiguracaoNFe: true },
             });
 
             if (!empresa) {
                 throw new HttpException(`Empresa não encontrada`, HttpStatus.NOT_FOUND);
+            }
+
+            if (!ehProducao(empresa.ConfiguracaoNFe?.tpAmb)) {
+                // Trava de homologação: nunca envia e-mail ao destinatário.
+                console.warn('[HOMOLOGACAO] reenvio de e-mail suprimido (tpAmb != 1)');
+                return { sucesso: 'homologação: e-mail não enviado' };
             }
 
             const dadosNfe = await this.prisma.nfe_evento.findFirst({
@@ -1512,6 +1484,16 @@ export class SpedNfeTransmissorService {
     const xmlCancelado = xmljs.js2xml(nfeObj, options);
 
     return xmlCancelado;
+  }
+
+  /** Envia ao sistema legado só em produção (tpAmb = 1). Em homologação só registra no log. */
+  private async enviarLegadoSeProducao(empresa: any, notaPayload: NotaFiscalPayload[]): Promise<any> {
+      if (!ehProducao(empresa?.ConfiguracaoNFe?.tpAmb)) {
+          console.warn('[HOMOLOGACAO] envio ao sistema legado suprimido (tpAmb != 1)');
+          return null;
+      }
+      const nomepasta = await this.pegarTresPrimeirosSemEspaco(empresa.xnome);
+      return this.manifestoFtpService.enviarNotaParaSistemaLegado(nomepasta.toLowerCase(), notaPayload);
   }
 
   async pegarTresPrimeirosSemEspaco(texto:String): Promise<string> {
